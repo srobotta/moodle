@@ -440,24 +440,198 @@ class helper {
     }
 
     /**
-     * Parse a JS array to a PHP array.
+     * Parse a JS object and translate it to a PHP array. Only the top level properties are considered.
+     * Also, they must have a single string value (quoted in single or double quotes). Any other
+     * nested structure is ignored.
      *
-     * @param  string $jscontent The JS array to parse to PHP array.
-     * @return array The JS array converted to PHP array.
+     * @param  string $jscontent The JS object to parse to PHP array.
+     * @return array The resulting PHP array with key, value pairs from the top level JS object properties.
      */
     public static function parse_js_array(string $jscontent): array {
-        // Convert all line-endings to UNIX format first.
-        $jscontent = str_replace(array("\r\n", "\r"), "\n", $jscontent);
-        $jsarray = preg_split('/,\n\s+/', substr($jscontent, 0, -1));
-        $jsarray = preg_replace('~{?\\n~', '', $jsarray);
-
         $strings = [];
-        foreach ($jsarray as $key => $value) {
-            $splitted = explode(":", $value, 2);
-            $value = preg_replace("/^['|\"](.*)['|\"]$/", "$1", trim($splitted[1], ' ,'));
-            $strings[ trim($splitted[0]) ] = str_replace("\'", "'", $value);
-        }
+        $len = strlen($jscontent);
+        $i = 0;
 
+        // Skips whitespace and JS comments (// line and /* block */) starting at $i.
+        $skipblank = function () use ($jscontent, $len, &$i): void {
+            while ($i < $len) {
+                if (ctype_space($jscontent[$i])) {
+                    $i++;
+                } else if ($jscontent[$i] === '/' && ($i + 1) < $len && $jscontent[$i + 1] === '/') {
+                    // Line comment: skip to the end of the line.
+                    $i += 2;
+                    while ($i < $len && $jscontent[$i] !== "\n") {
+                        $i++;
+                    }
+                } else if ($jscontent[$i] === '/' && ($i + 1) < $len && $jscontent[$i + 1] === '*') {
+                    // Block comment: skip to the closing */.
+                    $i += 2;
+                    while ($i < $len && !($jscontent[$i] === '*' && ($i + 1) < $len && $jscontent[$i + 1] === '/')) {
+                        $i++;
+                    }
+                    $i += 2;
+                } else {
+                    break;
+                }
+            }
+        };
+
+        // Reads a quoted string starting at $i, interpreting JS escape sequences.
+        $readstring = function (string $quote) use ($jscontent, $len, &$i): string {
+            $i++; // Skip the opening quote.
+            $value = '';
+            while ($i < $len) {
+                $ch = $jscontent[$i];
+                if ($ch === '\\' && ($i + 1) < $len) {
+                    $next = $jscontent[$i + 1];
+                    switch ($next) {
+                        case 'n':
+                            $value .= "\n";
+                            break;
+                        case 't':
+                            $value .= "\t";
+                            break;
+                        case 'r':
+                            $value .= "\r";
+                            break;
+                        case 'b':
+                            $value .= "\x08";
+                            break;
+                        case 'f':
+                            $value .= "\x0c";
+                            break;
+                        case 'u':
+                            // Unicode escape \uXXXX.
+                            $hex = substr($jscontent, $i + 2, 4);
+                            if (strlen($hex) === 4 && ctype_xdigit($hex)) {
+                                $value .= \core_text::code2utf8(hexdec($hex));
+                                $i += 4;
+                            } else {
+                                $value .= $next;
+                            }
+                            break;
+                        default:
+                            // Includes \\ \' \" \/ and any other escaped char: keep the character itself.
+                            $value .= $next;
+                            break;
+                    }
+                    $i += 2;
+                    continue;
+                }
+                if ($ch === $quote) {
+                    $i++; // Skip the closing quote.
+                    break;
+                }
+                $value .= $ch;
+                $i++;
+            }
+            return $value;
+        };
+
+        // Move past the opening brace.
+        while ($i < $len && $jscontent[$i] !== '{') {
+            $i++;
+        }
+        $i++;
+
+        while ($i < $len) {
+            // Skip whitespace, comments and separators.
+            do {
+                $skipblank();
+                $skipped = $i < $len && $jscontent[$i] === ',';
+                $i += $skipped ? 1 : 0;
+            } while ($skipped);
+            if ($i >= $len || $jscontent[$i] === '}') {
+                break;
+            }
+
+            // Read the key (quoted or bare identifier).
+            $ch = $jscontent[$i];
+            if ($ch === '"' || $ch === "'") {
+                $key = $readstring($ch);
+            } else {
+                $key = '';
+                while (
+                    $i < $len &&
+                    !ctype_space($jscontent[$i]) &&
+                    $jscontent[$i] !== ':' &&
+                    $jscontent[$i] !== ','
+                ) {
+                    $key .= $jscontent[$i];
+                    $i++;
+                }
+            }
+
+            // Advance to the colon. If a separator or closing brace comes first,
+            // this entry has no value, so skip it.
+            while (
+                $i < $len &&
+                $jscontent[$i] !== ':' &&
+                $jscontent[$i] !== ',' &&
+                $jscontent[$i] !== '}'
+            ) {
+                $i++;
+            }
+            if ($i >= $len || $jscontent[$i] !== ':') {
+                continue;
+            }
+            $i++; // Skip the colon.
+
+            // Skip whitespace and comments before the value.
+            $skipblank();
+            if ($i >= $len) {
+                break;
+            }
+
+            // Only string values are meaningful for translations.
+            $ch = $jscontent[$i];
+            if ($ch === '"' || $ch === "'") {
+                $value = $readstring($ch);
+                // Handle multi-line string concatenation: 'first' + 'second' + ...
+                while (true) {
+                    $resume = $i;
+                    $skipblank();
+                    if ($i < $len && $jscontent[$i] === '+') {
+                        $i++;
+                        $skipblank();
+                        if ($i < $len && ($jscontent[$i] === '"' || $jscontent[$i] === "'")) {
+                            $value .= $readstring($jscontent[$i]);
+                            continue;
+                        }
+                    }
+                    // Not a continued string: rewind to right after the last string.
+                    $i = $resume;
+                    break;
+                }
+                $strings[trim($key)] = $value;
+            } else {
+                // Skip any non-string value (array, object, number, ...), balancing
+                // nested brackets/braces and ignoring commas and comments inside them.
+                $depth = 0;
+                while ($i < $len) {
+                    $ch = $jscontent[$i];
+                    if ($ch === '"' || $ch === "'") {
+                        $readstring($ch);
+                        continue;
+                    }
+                    if ($ch === '/' && ($i + 1) < $len && ($jscontent[$i + 1] === '/' || $jscontent[$i + 1] === '*')) {
+                        $skipblank();
+                        continue;
+                    }
+                    if ($ch === '[' || $ch === '{') {
+                        $depth++;
+                    } else if ($ch === ']' || $ch === '}') {
+                        if ($depth === 0) {
+                            break;
+                        }
+                        $depth--;
+                    } else if ($ch === ',' && $depth === 0) {
+                        break;
+                    }
+                    $i++;
+                }
+            }
+        }
         return $strings;
     }
 
