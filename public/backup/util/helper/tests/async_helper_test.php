@@ -45,11 +45,17 @@ final class async_helper_test extends \advanced_testcase {
         $this->resetAfterTest(true);
         $this->setAdminUser();
 
+        // Enable the multilang content filter at the top level.
+        filter_set_global_state('multilang', TEXTFILTER_ON);
+
         set_config('backup_async_message_users', '1', 'backup');
         set_config('backup_async_message_subject', 'Moodle {operation} completed sucessfully', 'backup');
-        set_config('backup_async_message',
-                'Dear {user_firstname} {user_lastname}, your {operation} (ID: {backupid}) has completed successfully!',
-                'backup');
+        set_config(
+            'backup_async_message',
+            'Dear {user_firstname} {user_lastname}, your {operation} (ID: {backupid}) has completed successfully!'
+            . '<span lang="en" class="multilang">foo</span><span lang="es" class="multilang">bar</span>{top}',
+            'backup'
+        );
         set_config('allowedemaildomains', 'example.com');
 
         $generator = $this->getDataGenerator();
@@ -87,7 +93,8 @@ final class async_helper_test extends \advanced_testcase {
         // Assert body placeholders have all been replaced.
         $this->assertStringContainsString('Dear test human, your Backup', $email->body);
         $this->assertStringContainsString("(ID: {$backupid})", $email->body);
-        $this->assertStringNotContainsString('{', $email->body);
+        $this->assertStringContainsString('{top}', $email->body);
+        $this->assertStringNotContainsString('bar', $email->body);
     }
 
     /**

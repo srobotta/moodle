@@ -129,7 +129,9 @@ class async_helper  {
                 'link' => $this->get_resource_link(),
         );
 
-        $match = $options[$matches[1]] ?? $matches[1];
+        // For unknown placeholders return the original match *including* the braces.
+        // Otherwise, subsequently used filters (e.g. multilang) work on broken content.
+        $match = $options[$matches[1]] ?? $matches[0];
 
         return $match;
     }
@@ -167,6 +169,11 @@ class async_helper  {
     public function send_message() {
         global $USER;
 
+        // Render the message using the recipient's language so that language-dependent
+        // strings and content filters (e.g. the multilang filter) use the users
+        // language rather than the current (cron/site) one.
+        $backuplang = force_current_language($this->user->lang);
+
         $subjectraw = get_config('backup', 'backup_async_message_subject');
         $subjecttext = preg_replace_callback(
                 '/\{([-_A-Za-z0-9]+)\}/u',
@@ -178,7 +185,14 @@ class async_helper  {
                 '/\{([-_A-Za-z0-9]+)\}/u',
                 array('async_helper', 'lookup_message_variables'),
                 $messageraw);
+
+        $options = ['context' => \context_system::instance()];
+        $subjecttext = format_text($subjecttext, FORMAT_PLAIN, $options);
+        $messagehtml = format_text($messagehtml, FORMAT_HTML, $options);
         $messagetext = html_to_text($messagehtml);
+
+        // Restore the previously used language.
+        force_current_language($backuplang);
 
         $message = new \core\message\message();
         $message->component = 'moodle';
@@ -436,4 +450,3 @@ class async_helper  {
     }
 
 }
-
